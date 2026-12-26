@@ -338,6 +338,32 @@ class TestGetBestResult:
     def test_returns_none_for_none_results(self):
         assert get_best_result(None, "Artist - Song") is None
 
+    @pytest.mark.parametrize("query", ["Waterloo - ABBA", "ABBA - Waterloo"])
+    @pytest.mark.parametrize("swapped_first", [True, False])
+    def test_mistagged_swap_loses_to_the_real_track(self, query, swapped_first):
+        """A scrobble with artist and track swapped must not confirm the wrong order."""
+        real = {"name": "Waterloo", "artist": "ABBA", "listeners": "900000"}
+        swapped = {"name": "Abba", "artist": "Waterloo", "listeners": "40", "mbid": "x"}
+        results = [swapped, real] if swapped_first else [real, swapped]
+        assert get_best_result(results, query, original_name=query) == "ABBA - Waterloo"
+        assert (
+            get_best_result(results, query, original_name=query, artist_first=False)
+            == "Waterloo - ABBA"
+        )
+
+    def test_mistagged_swap_loses_across_punctuation(self):
+        """The real track still counts when only its punctuation or qualifier differs."""
+        results = [
+            {"name": "Guns N Roses", "artist": "Paradise City", "listeners": "12"},
+            {
+                "name": "Paradise City (Remastered)",
+                "artist": "Guns N' Roses",
+                "listeners": "800000",
+            },
+        ]
+        query = "Paradise City - Guns N Roses"
+        assert get_best_result(results, query) == "Guns N' Roses - Paradise City"
+
     def test_joins_artist_first(self):
         """The query is title-first; the requested order wins anyway."""
         results = [{"name": "Song Title", "artist": "Artist Name"}]

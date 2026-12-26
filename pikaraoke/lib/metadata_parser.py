@@ -541,17 +541,44 @@ def _preserve_original_artist(original_name: str, lastfm_artist: str) -> str | N
     return None
 
 
+def _names_both_halves(result: dict, original_query: str) -> bool:
+    """Whether a result's artist and track are the query's two halves, in either order."""
+    halves = [
+        normalize_for_comparison(remove_accents(clean_search_query(part)))
+        for part in _split_query_parts(original_query)
+    ]
+    track = _PAREN_NOT_FEAT.sub("", result.get("name", ""))
+    names = [normalize_for_comparison(remove_accents(n)) for n in (track, result.get("artist", ""))]
+    return all(halves) and sorted(names) == sorted(halves)
+
+
+def _select_result(results: list[dict], original_query: str) -> dict:
+    """Pick the result that names the song, by listeners where the name cannot decide.
+
+    Last.fm lists user scrobbles, so a mistagged "Abba" by "Waterloo" sits beside
+    the real track and matches the text just as well. Trusting it would confirm a
+    title-first filename as already correct. Only the audience tells them apart.
+    """
+    candidates = [r for r in results if _names_both_halves(r, original_query)]
+    if candidates:
+        return max(
+            candidates,
+            key=lambda r: (int(r.get("listeners") or 0), score_result(r, original_query)),
+        )
+    return max(results, key=lambda r: score_result(r, original_query))
+
+
 def get_best_result(
     results: list[dict] | None,
     original_query: str,
     original_name: str | None = None,
     artist_first: bool = True,
 ) -> str | None:
-    """Select the highest-scoring result and join it in the admin's chosen order."""
+    """Select the best-matching result and join it in the admin's chosen order."""
     if not results:
         return None
 
-    best = max(results, key=lambda r: score_result(r, original_query))
+    best = _select_result(results, original_query)
 
     # Strip parenthetical extras like "(Single 2014)" but preserve featuring credits
     clean_track_name = _PAREN_NOT_FEAT.sub("", best["name"])
