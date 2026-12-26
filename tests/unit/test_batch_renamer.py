@@ -180,9 +180,27 @@ class TestNameOrderPreference:
 
         with (
             patch("pikaraoke.routes.batch_song_renamer.get_karaoke_instance", return_value=k),
-            patch("pikaraoke.lib.metadata_parser._lastfm_track_search", return_value=[]),
+            patch("pikaraoke.lib.metadata_providers.ITunesProvider.search", return_value=[]),
         ):
             html = client.get("/api/batch-song-renamer/get-songs-to-rename").get_json()["html"]
 
         assert "ABBA - Waterloo - Karaoke Version from Zoom Karaoke" in html
         assert 'value="ABBA - Waterloo"' in html
+
+    def test_a_request_looks_up_one_page_of_songs(self, client):
+        """Lookups are rate limited; an already tidy library must not hold the request open."""
+        k = MagicMock()
+        k.song_manager.songs = [f"/songs/Artist - Song {n}.mp4" for n in range(25)]
+        k.song_manager.filename_from_path.side_effect = SongManager.filename_from_path
+
+        with (
+            patch("pikaraoke.routes.batch_song_renamer.get_karaoke_instance", return_value=k),
+            patch(
+                "pikaraoke.routes.batch_song_renamer.get_song_correct_name",
+                side_effect=lambda name, *args, **kwargs: name,
+            ) as mock_correct,
+        ):
+            body = client.get("/api/batch-song-renamer/get-songs-to-rename").get_json()
+
+        assert mock_correct.call_count == 10
+        assert body["song_index"] == 10

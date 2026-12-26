@@ -17,6 +17,8 @@ from pikaraoke.lib.metadata_parser import (
     _FEAT_CREDIT_RE,
     _SPECIAL_VERSION_RE,
     ATTRIBUTION_CONNECTORS,
+    has_artist_title_separator,
+    has_youtube_id,
     is_discardable_qualifier,
     normalize_for_comparison,
     regex_tidy,
@@ -84,7 +86,7 @@ _fix_ssl_recursion()
 
 
 class MetadataProvider(Protocol):
-    def search(self, query: str, limit: int = 5) -> list[dict]:
+    def search(self, query: str, limit: int = 5, max_retries: int = 0) -> list[dict]:
         """Search for tracks. Returns [{artist, title, year, genre, source}]."""
         ...
 
@@ -657,6 +659,7 @@ def suggest_metadata(
     provider: MetadataProvider | None = None,
     limit: int = 5,
     artist_first: bool = True,
+    max_retries: int = 0,
 ) -> list[dict]:
     """Tidy a display name and search for metadata suggestions.
 
@@ -666,6 +669,7 @@ def suggest_metadata(
             filename's, so suggestions pull an untidy library into line. It also
             decides which order scores 100, so the default mirrors the
             "artist_title" default of the suggestion_name_order preference.
+        max_retries: Passed to the provider; see ITunesProvider.search.
     """
     if provider is None:
         provider = ITunesProvider()
@@ -675,7 +679,9 @@ def suggest_metadata(
     feat_match = _FEATURING_PATTERN.search(tidied)
     featuring = feat_match.group("name").strip() if feat_match else ""
     search_query = _FEATURING_PATTERN.sub("", tidied).strip()
-    results = provider.search(search_query, limit=limit * _OVERFETCH_FACTOR)
+    results = provider.search(
+        search_query, limit=limit * _OVERFETCH_FACTOR, max_retries=max_retries
+    )
     # The untidied name, not the query: the question the anchors answer is what
     # is on disk, not what the tidy makes of it.
     scored = _deduplicate_suggestions(results, search_query, display_name, artist_first, featuring)
@@ -689,3 +695,59 @@ def suggest_metadata(
         {**r, "display": _proposal(r, artist_first), "score": max(0, score), "reason": reason}
         for score, reason, r in truncated
     ]
+
+
+# Maps (name, artist_first, country) -> resolved name, so paging back and forth
+# does not spend the iTunes rate limit twice. Only hits: a failed request and an
+# unknown song both come back empty, and the first deserves another try.
+_resolved_names: dict[tuple[str, bool, str], str] = {}
+
+
+def _reorder_halves(tidied: str, suggestions: list[dict], artist_first: bool) -> str | None:
+    """Put the name's own halves in order where iTunes only knows a variant.
+
+    "Waterloo (Live)" by ABBA is the wrong recording to rename to, but it still
+    says which half of "Waterloo - ABBA" is the artist.
+    """
+    head, separator, tail = tidied.partition(" - ")
+    if not separator:
+        return None
+    halves = (_normalize_for_matching(head), _normalize_for_matching(tail))
+    for suggestion in suggestions:
+        artist = _normalize_for_matching(suggestion["artist"])
+        title = _normalize_for_matching(_PAREN_CONTENT_RE.sub("", suggestion["title"]))
+        if halves == (artist, title):
+            return tidied if artist_first else f"{tail} - {head}"
+        if halves == (title, artist):
+            return f"{tail} - {head}" if artist_first else tidied
+    return None
+
+
+def get_song_correct_name(
+    song: str, provider: ITunesProvider, raw_filename: str | None = None, artist_first: bool = True
+) -> str | None:
+    """Get the best corrected name for a song, joined in the requested order.
+
+    Every song is looked up, because only a resolved artist says which half of
+    a name is which. regex_tidy still supplies the fallback for a YouTube-sourced
+    file, so a lookup that finds nothing costs the ordering, not the suggestion.
+    """
+    key = (song, artist_first, provider.country)
+    if key in _resolved_names:
+        return _resolved_names[key]
+
+    tidied = regex_tidy(song)
+    suggestions = suggest_metadata(
+        song, provider=provider, artist_first=artist_first, max_retries=ITUNES_MAX_RETRIES
+    )
+    if suggestions and suggestions[0]["score"] > _UNCONFIRMED_CEILING:
+        resolved = suggestions[0]["display"]
+    else:
+        resolved = _reorder_halves(tidied, suggestions, artist_first)
+    if resolved:
+        _resolved_names[key] = resolved
+        return resolved
+
+    if raw_filename and has_youtube_id(raw_filename) and has_artist_title_separator(tidied):
+        return tidied
+    return None

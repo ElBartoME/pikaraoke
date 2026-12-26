@@ -15,6 +15,7 @@ from pikaraoke.lib.metadata_providers import (
     _normalize_query_parts,
     _suggestion_score,
     get_provider,
+    get_song_correct_name,
     suggest_metadata,
 )
 
@@ -897,3 +898,42 @@ class TestScoreAnchoring:
         two unrelated ones compared equal. This normaliser keeps them apart."""
         assert _anchored("夜に駆ける - YOASOBI", "YOASOBI", "君の名は") <= 94
         assert _anchored("YOASOBI - 夜に駆ける", "YOASOBI", "夜に駆ける") == 100
+
+
+class TestGetSongCorrectName:
+    """The batch renamer's single answer for a song."""
+
+    BLINK = "All the Small Things - Blink-182 _ Karaoke Version _ KaraFun"
+    BLINK_FILE = f"/songs/{BLINK}---dQw4w9WgXcQ.mp4"
+
+    @pytest.mark.parametrize(
+        ("artist_first", "expected"),
+        [(True, "blink-182 - All The Small Things"), (False, "All The Small Things - blink-182")],
+    )
+    def test_a_confirmed_match_is_written_in_the_chosen_order(self, artist_first, expected):
+        provider = _mock_provider(("blink-182", "All The Small Things"))
+        result = get_song_correct_name(
+            self.BLINK, provider, raw_filename=self.BLINK_FILE, artist_first=artist_first
+        )
+        assert result == expected
+
+    def test_a_variant_orders_the_name_without_replacing_it(self):
+        provider = _mock_provider(("ABBA", "Waterloo (Live)"))
+        assert get_song_correct_name("Waterloo - ABBA", provider) == "ABBA - Waterloo"
+
+    def test_an_unrelated_match_is_not_suggested(self):
+        provider = _mock_provider(("Karaoke Allstars", "Waterloo Sunset"))
+        assert get_song_correct_name("Waterloo - ABBA", provider) is None
+
+    def test_a_youtube_file_falls_back_to_the_tidied_name(self):
+        result = get_song_correct_name(self.BLINK, _mock_provider(), raw_filename=self.BLINK_FILE)
+        assert result == "All the Small Things - Blink-182"
+
+    def test_only_a_resolved_name_is_cached(self):
+        """An empty answer may be a failed request, so it is asked again."""
+        provider = _mock_provider()
+        assert get_song_correct_name("Waterloo - ABBA", provider) is None
+        provider.search.return_value = _mock_provider(("ABBA", "Waterloo")).search.return_value
+        assert get_song_correct_name("Waterloo - ABBA", provider) == "ABBA - Waterloo"
+        assert get_song_correct_name("Waterloo - ABBA", provider) == "ABBA - Waterloo"
+        assert provider.search.call_count == 2

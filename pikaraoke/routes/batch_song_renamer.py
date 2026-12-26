@@ -11,7 +11,8 @@ from marshmallow import Schema, fields
 
 from pikaraoke.karaoke import SongInUseError
 from pikaraoke.lib.current_app import get_karaoke_instance, get_site_name
-from pikaraoke.lib.metadata_parser import get_song_correct_name, youtube_id_suffix
+from pikaraoke.lib.metadata_parser import youtube_id_suffix
+from pikaraoke.lib.metadata_providers import get_provider, get_song_correct_name
 from pikaraoke.lib.song_manager import rename_collides
 
 _ = flask_babel.gettext
@@ -153,6 +154,7 @@ def get_all_songs(page):
     k = get_karaoke_instance()
     available_songs = k.song_manager.songs
     artist_first = k.preferences.get_or_default("suggestion_name_order") == "artist_title"
+    provider = get_provider(k.preferences)
 
     pagination = Pagination(
         css_framework="bulma",
@@ -167,7 +169,7 @@ def get_all_songs(page):
     for song in available_songs[start_index : start_index + RESULTS_PER_PAGE]:
         song_name = k.song_manager.filename_from_path(song, tidy=False)
         correct_name = get_song_correct_name(
-            song_name, raw_filename=song, artist_first=artist_first
+            song_name, provider, raw_filename=song, artist_first=artist_first
         )
         is_equal = _names_match(song_name, correct_name)
         songs.append(
@@ -192,15 +194,17 @@ def get_songs_to_rename(query):
     k = get_karaoke_instance()
     available_songs = k.song_manager.songs
     artist_first = k.preferences.get_or_default("suggestion_name_order") == "artist_title"
+    provider = get_provider(k.preferences)
 
     songs = []
     display_offset = page * RESULTS_PER_PAGE
 
-    while len(songs) < RESULTS_PER_PAGE and song_index < len(available_songs):
-        song = available_songs[song_index]
+    # A fixed number looked at, not a fixed number found: each lookup waits out the
+    # iTunes rate limit, so scanning a tidy library to the end would never answer.
+    for song in available_songs[song_index : song_index + RESULTS_PER_PAGE]:
         song_name = k.song_manager.filename_from_path(song, tidy=False)
         correct_name = get_song_correct_name(
-            song_name, raw_filename=song, artist_first=artist_first
+            song_name, provider, raw_filename=song, artist_first=artist_first
         )
         song_index += 1
 
